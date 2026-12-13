@@ -50,6 +50,9 @@ type Handler struct {
 	// policyEvalTimeoutWarnOnce limits the invalid POLICY_EVAL_TIMEOUT
 	// warning to one per Handler; see policyEvalTimeout.
 	policyEvalTimeoutWarnOnce sync.Once
+	// controllersStatusCache shares controller status probes between the
+	// controller-status streams; see controllersStatusCache.
+	controllersStatusCache controllersStatusCache
 }
 
 // NewHandlerInstance returns a Handler instance

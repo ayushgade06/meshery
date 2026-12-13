@@ -206,26 +206,17 @@ func (h *Handler) collectControllersStatus(connectionIDs []string) []system.Cont
 		if !ok {
 			continue
 		}
-		ctrlHandlers := machinectx.MesheryCtrlsHelper.GetControllerHandlersForEachContext()
-		brokerConnected := h.mesheryHoldsLiveBrokerConnection(machinectx)
-		for _, controller := range models.MesheryControllers {
-			item := system.ControllerStatus{
-				// machineCtxForConnection only resolves valid UUIDs, so the parse
-				// cannot yield the zero UUID here.
-				ConnectionId: uuid.FromStringOrNil(connectionID),
-				Controller:   internalControllerName(controller),
-				Status:       controllersStatusUnknown,
-			}
-			if ctrlHandler := ctrlHandlers[controller]; ctrlHandler != nil {
-				version, err := ctrlHandler.GetVersion()
-				if err != nil {
-					h.log.Debugf("controllers status: version for %s on %s: %v", internalControllerName(controller), connectionID, err)
-				}
-				item.Status = deriveControllerStatus(controller, internalControllerStatus(ctrlHandler.GetStatus()), brokerConnected)
-				item.Version = version
-			}
-			items = append(items, item)
-		}
+		// machineCtxForConnection only resolves valid UUIDs, so the parse
+		// cannot yield the zero UUID here.
+		connUUID := uuid.FromStringOrNil(connectionID)
+		// Only resolved connections are cached, so the keys are bounded by the
+		// connections Meshery tracks, not by what clients put in the query.
+		// ponytail: entries for deleted connections are never evicted; add
+		// eviction if connection churn ever makes that matter.
+		rows := h.controllersStatusCache.get(connUUID.String(), func() []system.ControllerStatus {
+			return h.connectionControllersStatus(connUUID, machinectx)
+		})
+		items = append(items, rows...)
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].ConnectionId != items[j].ConnectionId {
@@ -234,6 +225,32 @@ func (h *Handler) collectControllersStatus(connectionIDs []string) []system.Cont
 		return items[i].Controller < items[j].Controller
 	})
 	return items
+}
+
+// connectionControllersStatus probes one connection's controllers: one row per
+// controller in models.MesheryControllers. It hits the cluster, so callers go
+// through controllersStatusCache rather than calling it directly.
+func (h *Handler) connectionControllersStatus(connUUID uuid.UUID, machinectx *kubernetes.MachineCtx) []system.ControllerStatus {
+	ctrlHandlers := machinectx.MesheryCtrlsHelper.GetControllerHandlersForEachContext()
+	brokerConnected := h.mesheryHoldsLiveBrokerConnection(machinectx)
+	rows := make([]system.ControllerStatus, 0, len(models.MesheryControllers))
+	for _, controller := range models.MesheryControllers {
+		item := system.ControllerStatus{
+			ConnectionId: connUUID,
+			Controller:   internalControllerName(controller),
+			Status:       controllersStatusUnknown,
+		}
+		if ctrlHandler := ctrlHandlers[controller]; ctrlHandler != nil {
+			version, err := ctrlHandler.GetVersion()
+			if err != nil {
+				h.log.Debugf("controllers status: version for %s on %s: %v", internalControllerName(controller), connUUID, err)
+			}
+			item.Status = deriveControllerStatus(controller, internalControllerStatus(ctrlHandler.GetStatus()), brokerConnected)
+			item.Version = version
+		}
+		rows = append(rows, item)
+	}
+	return rows
 }
 
 // SubscribeMesheryControllersStatusHandler streams controller status (operator,
